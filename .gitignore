@@ -9,3 +9,4 @@ work/
 *.parquet
 *.safetensors
 *.pt
+*.log
