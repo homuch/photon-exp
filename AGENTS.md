@@ -15,7 +15,9 @@
 | `docs/review.md` | 上游審查：架構差異、安全性、performance claim、可重現性、硬體 |
 | `docs/experiments.md` | 已完成的 CPU 實驗和數字（Qwen2.5-0.5B） |
 | `docs/hypotheses.md` | 對富士通未公開方法的推論，以及實驗計畫的狀態 |
+| `docs/related-work.md` | 其他非官方實作（photon-plugin）的核對 |
 | `e3/e3.py` | E3 的訓練和評估 CLI，有 `write`、`read` 兩個 preset |
+| `e3/kvpool.py` / `e3/check_kvpool.py` | KV 池化 baseline（共用 `e3.py` 的參數、評估集和指標）/ 它的正確性檢查 |
 | `e3/data.py` | 樣本產生：WikiText-103 LM、合成檢索 `kv_A`/`kv_B`、SQuAD |
 | `e3/lora.py` | 自己寫的多 adapter LoRA，用全域開關切換 |
 | `e3/run_e3.sh` / `e3/summarize.py` | GPU 上的實驗組合 / 把結果彙整成 Markdown 表格 |
@@ -51,6 +53,10 @@
 - **EM 的定義：** EM 是 teacher-forced 的。答案的每個 token，**包括結束 token**，都必須是 argmax，這等價於 greedy 解碼剛好產生正確答案。不要改成只比對數字部分。
 - **只在 target 位置算 logits**（`E3.run`）。不要對整個序列算 `[B, L, V]`，詞表有 15 萬，記憶體會爆。
 - **`kv_B` 是 held-out 集，不能加進訓練 mix。** 評估集從 `--eval-split` 抽樣，seed 用 `seed + 1000`；訓練樣本從 `--train-split` 抽。
+- **不要改 `e3.py` 既有選項的預設值、評估集的抽樣方式或指標。** GPU 上已經有用這些設定跑出來的結果，改了就不能比。新功能做成新選項（預設關閉）或新檔案。
+- **`kvpool.py` 的位置：** 池化後的 slot 保留原本 key 的 RoPE，後面的 token 用**真實位置**接著讀（cache 比較短，位置不連續）。改動 cache 或位置的處理後，一定要跑 `check_kvpool.py`（它用 `--keep-sink 0`，因為保留的 sink token 也會被池化進第一個 slot，等於出現兩次）。
+- **`kvpool.py` 的 `--keep-sink` 預設是 4，不要拿掉。** LM 樣本沒有 prefix，第一個 token 被池化掉後，LM NLL 會從約 2.9 變成約 6.5。
+- **`kvpool.py` 不取回原始區塊。** 取回等於把原始 token 放回去，要做的話另外加一個模式，並分開報數字。
 - **新增 preset 或選項時，同步更新**：`e3/README.md` 的選項表、`e3/run_e3.sh`，必要的話還有 `e3/summarize.py`。
 
 ## 驗證
@@ -64,7 +70,7 @@ python -m py_compile e3/*.py tools/*.py
 bash -n e3/run_e3.sh scripts/reproduce_cpu.sh
 ```
 
-改了 `e3/` 的話，在 CPU 上跑 smoke test。第一次會下載約 1 GB 的模型，之後每個 run 約 1–3 分鐘：
+改了 `e3/` 的話，在 CPU 上跑 smoke test。第一次會下載約 1 GB 的模型，之後每個 run 約 1–3 分鐘。一次只跑一個：每個 run 要幾 GB 記憶體，並行時可能被系統砍掉。
 
 ```bash
 python e3/e3.py --preset write --out runs/smoke-write --train-split validation --eval-split test \
@@ -78,8 +84,24 @@ python e3/e3.py --preset write --out runs/smoke-load --init-from runs/smoke-writ
 python e3/summarize.py runs/smoke-*/
 ```
 
+改了 `kvpool.py`、`check_kvpool.py`，或 `e3.py` 裡被它共用的部分（`E3` 的 `build`/`run`/`evaluate`、`parse_args`、`make_eval_sets`、`train_sample`）的話，再跑：
+
+```bash
+python e3/check_kvpool.py
+python e3/kvpool.py --preset write --out runs/smoke-kv-write --train-split validation --eval-split test \
+  --steps 4 --batch-size 2 --grad-accum 1 --n-eval 12 --n-quick 4 --eval-every 2 --show 1 \
+  --lm-tokens 50000 --filler-tokens 100000
+python e3/kvpool.py --preset read --out runs/smoke-kv-read --train-split validation --eval-split test \
+  --steps 3 --batch-size 2 --grad-accum 1 --ctx-min 160 --ctx-max 256 --eval-ctx 256 --raw-tail 32 \
+  --n-eval 8 --n-quick 4 --eval-every 2 --show 1 --lm-tokens 100000 --filler-tokens 100000
+python e3/kvpool.py --preset write --out runs/smoke-kv-load --init-from runs/smoke-kv-write/kvpool.pt --steps 0 \
+  --train-split validation --eval-split test --n-eval 8 --show 1 --lm-tokens 50000 --filler-tokens 100000
+python e3/summarize.py runs/smoke-kv-*/
+```
+
 通過的標準：
-- 三個指令都能跑完，各自產生 `final.json`。
+- `check_kvpool.py` 每一行都是 `OK`，結束碼是 0。
+- 每個 smoke 指令都能跑完，各自產生 `final.json`。
 - baseline 的 `full` 在 kv 集的 EM 接近 1.0。
 - `none` 在 `by_region.compressed` 的 EM 是 0。
 
@@ -87,7 +109,7 @@ python e3/summarize.py runs/smoke-*/
 
 ## 紀錄新結果
 
-- **結果檔：** 放在 `results/<設定名稱>/`，包含 `config.json`、`final.json`、`metrics.jsonl`，不要放 `adapter.pt`。
+- **結果檔：** 放在 `results/<設定名稱>/`，包含 `config.json`、`final.json`、`metrics.jsonl`，不要放 `adapter.pt`、`kvpool.pt`。
 - **文件：**
   - 在 `docs/experiments.md` 或 `e3/README.md` 補一節，寫清楚硬體、commit、指令和結果表。可以用 `python e3/summarize.py` 產生結果表。
   - 結論有變的話，同步更新 `README.md` 的「目前的結論」和 `docs/hypotheses.md` 的實驗狀態。

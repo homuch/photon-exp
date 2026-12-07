@@ -72,6 +72,7 @@ loss = CE(答案) + kd · KL(teacher ‖ student) + ae · 用 slot 重建該 chu
 pip install -r e3/requirements.txt       # torch 請先依 CUDA 版本另外安裝
 bash e3/run_e3.sh a                      # 階段 A：write（單一 chunk 能不能寫進去）
 bash e3/run_e3.sh b                      # 階段 B：read（長文、held-out 模板、SQuAD、LM）
+bash e3/run_e3.sh kv                     # KV 池化 baseline（見下面）
 python e3/summarize.py runs/*/           # 彙整成 Markdown 表格
 ```
 
@@ -112,6 +113,50 @@ python e3/e3.py --preset read --out runs/b-k8-eval --init-from runs/b-k8/adapter
 | `b-k8-lmonly` | **只用一般文字訓練**（類似通用 calibration），檢索能力會不會自己出現？ |
 | `b-k8-dec` | decoder 也調整的話，差多少？ |
 | `b-k8-head` | 開頭 64 個 token 保持原始（X 貼文裡的做法） |
+| `kv-a-k8`、`kv-a-k1`、`kv-b-k8`、`kv-b-k1` | KV 池化 baseline，跟 `a-k8`、`a-k1`、`b-k8`、`b-k1` 逐一對照 |
+
+## KV 池化 baseline（`kvpool.py`）
+
+**要回答的問題：** 不訓練 encoder，只在凍結模型的 KV cache 裡把 chunk 池化，在相同的 KV 預算下能保住多少？
+
+**設計：** 依非官方實作 [photon-plugin](../docs/related-work.md#kmizuphoton-plugin) 的設計重寫（MIT，沒有複製程式碼）。
+
+```
+prefill  凍結的 base 讀 prefix | 開頭原始 token | 所有 chunk（一般的 causal attention），存下每層的 K/V
+pool     每層的 K、V 各一個池化器：每 C/k 個 token 的 K/V → 1 個 slot
+         = softmax 加權平均（打分初始為 0，也就是平均）+ 整組攤平後的線性修正（初始為 0）
+decode   凍結的 base 在 [prefix | 開頭 | slot] 上讀 結尾原始 token | 問題 | 答案，位置用原本的真實位置
+loss     CE + kd · KL(teacher ‖ student) + rec · (1 − cos(slot, 該組原始 K/V 的平均))
+```
+
+- **跟 E3 共用：** 參數、preset、評估集（同一個 `--seed` 抽到同樣的樣本）、`full`/`none` baseline 和指標。
+- **結果：** 存在 `final.json` 的 `"kvpool"` 底下，權重存成 `kvpool.pt`。`summarize.py` 會自動辨識。
+- **KV 預算：** 每個 C-token chunk 在每一層留 k 個位置，跟 `e3.py` 用同一個 `--mem-tokens` 時相同。LM 樣本另外多保留最多 4 個 sink token。
+- **可訓練參數：** Qwen2.5-0.5B（24 層、head_dim 64）下，k=8 約 1.6M，k=1 約 12.6M；E3 的 LoRA 加 converter 約 9.6M。
+- **step 0 就是未訓練的平均池化：** 訓練中第 0 步的評估，就是 photon-plugin 校正前的狀態。
+- **專用選項：**
+  - `--rec`：重建項的權重，預設 0.3，照 photon-plugin。
+  - `--keep-sink`：最前面至少保留幾個原始 token，預設 4，照 photon-plugin 和 StreamingLLM。只影響 LM 樣本；問答樣本前面本來就有 chat prefix。
+  - LoRA、`--ae`、`--decoder-lora`、`--probe` 這些選項會被忽略。學習率是 `--lr × --comp-lr-mult`，預設 1e-3。
+- **為什麼要保留 sink（CPU 實測，未訓練）：** read preset、context 256、32 個 WikiText-103 test 樣本。
+  - LM 的 NLL：`full` 2.75、`none` 2.93。
+  - `--keep-sink 0` 時是 **6.53**：第一個 token 是 attention sink，被平均掉之後模型就亂了。
+  - `--keep-sink 1` 和 `4` 都是 2.92，幾乎等於 `none`，也就是未訓練的平均池化沒有帶過去任何東西。`kv_A` 不受影響。
+- **正確性檢查：** `python e3/check_kvpool.py`。`--mem-tokens` 等於 `--chunk` 時，每個 slot 只對應 1 個 token，池化就是恆等映射，結果必須跟 `full` 一樣。
+
+**跟 photon-plugin 刻意不同的地方：**
+- 只有一層池化，不是 4×4 兩層。
+- **不取回原始區塊**：取回等於把原始 token 放回去，就不是在測壓縮了。
+- 用 E3 的訓練資料，不是重複的填充段落。
+
+**跟 E3 不一樣、要注意的地方：**
+- 每個 chunk 的 K/V 是在看得到前面原始文字的情況下算出來的；E3 的 encoder 只看自己那個 chunk。所以在長文設定下，KV 池化多了一點優勢。
+- prefill 時要用一般的 attention 讀完整段文字，所以這個 baseline 跟 E3 一樣，只回答精度，不回答速度。
+
+**怎麼判讀：**
+- `kv-a-k8` 的 compressed EM 如果接近 0、E3 的 `a-k8` 很高，代表「訓練寫入」是必要的，只在 KV 空間池化不夠。
+- 如果兩者差不多，代表 KV 池化已經夠用，比 E3 便宜很多。
+- `kv-b-*` 的 `lm` gap 可以看「LM 指標好看、檢索題不行」的情況會不會重現。
 
 ## 硬體和時間（估計值，GPU 上沒有實測）
 
@@ -151,7 +196,8 @@ python e3/e3.py --preset read --out runs/b-k8-eval --init-from runs/b-k8/adapter
 
 ## 限制
 
-- 只在 CPU 上用極小設定跑過（smoke test 和 200 步的學習檢查），**GPU 上沒有實測**。batch 和記憶體的預設值都是估的。
+- 只在 CPU 上用極小設定跑過 smoke test，**GPU 上沒有實測**。batch 和記憶體的預設值都是估的。
+  - CPU 上的 write preset 學習檢查只跑到第 100 步就中斷（記憶體不足）：`kv_A` 的 EM 是 0，NLL 從 4.82 降到 1.84，看不出內容有沒有寫進 slot。
 - 只用 Qwen 的 chat template 測過。其他模型會透過 `apply_chat_template` 自動處理，但沒驗證。
 - 檢索題是合成的。SQuAD 的完全命中標準很嚴，請以 NLL gap 為主。
 - 預設只跑一個 seed，下結論前至少換 `--seed` 再跑一次。

@@ -41,6 +41,24 @@
   - 這比本 repo 的 600 筆多好幾個數量級，但遠小於從頭預訓練。
 - 新聞稿裡的「calibration」，有可能就是指這個介於兩者之間的階段。
 
+## 猜測 4：壓縮的 KV 放 GPU，原始 KV 另外保存，查詢時取回
+
+- **來源：** 非官方實作 [photon-plugin](related-work.md#kmizuphoton-plugin) 用的就是這種設計。
+- **怎麼運作：**
+  - GPU 上只放壓縮後的 KV，原始 KV 放在 CPU，或只記 token ID、需要時重算。
+  - 問題進來時，挑出相關的區塊，把原始 KV 換回去。
+- **跟線索對得上的地方：**
+  - throughput 由 GPU 上能放多少條 context 決定，所以「GPU 上的 KV 縮小約 10 倍」就能對應約 10 倍 throughput（猜測 1）。
+  - 原模型不動，只校正壓縮器和取回的部分，也符合「不需要完全重新訓練」和「calibration」的說法。
+  - 只要取回得準，檢索題可以靠原始 token 答對。
+- **跟線索對不上、或沒辦法確認的地方：**
+  - 報導裡的工作負載 KV cache 命中率 90%。這種設計還得把 CPU 上的原始 KV 管好，報導沒有提到。
+  - 取回只發生在問題進來的時候。需要整份文件的任務（摘要、跨段推理）會吃虧，報導只說精度「同等」，沒有細節。
+  - photon-plugin 自己的證據也很弱：Qwen2.5-1.5B 的 needle 測試在它附的結果裡全部 miss，見 [related-work.md](related-work.md)。
+- **可以怎麼測：**
+  - `e3/kvpool.py` 先回答「不取回，只靠 KV 池化」能保住多少。
+  - 再加一個「取回原始區塊」的模式，就能把精度拆成「靠壓縮」和「靠取回」兩部分。這部分還沒做。
+
 ## 社群貼文（X，Tono_Ken3，「Qwen4-35B-JP-FP8-PHOTON」）
 
 - **量的是什麼：**
@@ -56,4 +74,6 @@
 |---|---|---|
 | E1 瓶頸探針 | 用線性 probe 判斷資訊在哪一步遺失 | **完成**（CPU），結果推翻原本的預測，見 [experiments.md](experiments.md#6-e1資訊在哪一步遺失) |
 | E2 壓縮比掃描 | 用上游的設計，把 chunk 縮到 16、8，prefix 加到 8 | 未做。E1 顯示瓶頸不只在壓縮比，優先度降低 |
-| E3 可訓練 memory slot | 用 LoRA 訓練 encoder 寫進 k 個 slot，以完整 context 的原模型為老師蒸餾 | **程式完成，待 GPU 執行**，見 [e3/README.md](../e3/README.md) |
+| E3 可訓練 memory slot | 用 LoRA 訓練 encoder 寫進 k 個 slot，以完整 context 的原模型為老師蒸餾 | **GPU 執行中**，見 [e3/README.md](../e3/README.md) |
+| E3 的 KV 池化 baseline | 依 photon-plugin 的設計，在 KV cache 裡池化 chunk，同樣的資料和 KV 預算（`e3/kvpool.py`） | **程式完成，CPU smoke test 通過，待 GPU 執行**（`bash e3/run_e3.sh kv`） |
+| 取回原始區塊 | 把精度拆成「靠壓縮」和「靠取回」（猜測 4） | 未做 |
