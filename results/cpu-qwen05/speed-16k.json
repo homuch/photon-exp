@@ -1,0 +1,21 @@
+{
+ "prompt": "' red' * 16401 (16,401 tokens), 32 new tokens, Qwen2.5-0.5B-Instruct Q8_0, 4 CPU threads",
+ "base_llama_simple": {
+  "prompt_eval_seconds": 123.75,
+  "prompt_tokens_per_second": 132.53,
+  "decode_tokens_per_second": 14.37,
+  "total_seconds": 126.14
+ },
+ "hiergen_auto_bundle": {
+  "prompt_tokens": 16401,
+  "prefill_chunks": 257,
+  "global_positions": 257,
+  "max_local_positions": 51,
+  "prefill_seconds": 0.964988187,
+  "first_seconds": 0.976561818,
+  "decode_seconds": 0.747066783,
+  "total_seconds": 1.723646019
+ },
+ "hiergen_output_text": " red red red red red red red                         ",
+ "note": "speed only; the HierGen output is degenerate (see diagnostics)"
+}

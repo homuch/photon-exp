@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+runs/
+work/
+*.photon
+*.gguf
+*.parquet
+*.safetensors
+*.pt

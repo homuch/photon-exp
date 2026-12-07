@@ -1,0 +1,12 @@
+{"model": "zero_prefix", "set": "lm", "nll": 3.6023, "tokens": 1624}
+{"model": "zero_prefix", "set": "retrieval", "nll": 3.6394, "tokens": 192}
+{"model": "identity", "set": "lm", "nll": 5.9544, "tokens": 1624}
+{"model": "identity", "set": "retrieval", "nll": 7.5172, "tokens": 192}
+{"model": "auto-native", "set": "lm", "nll": 5.9251, "tokens": 1624}
+{"model": "auto-native", "set": "retrieval", "nll": 7.4347, "tokens": 192}
+{"model": "torch-mixed", "set": "lm", "nll": 3.6262, "tokens": 1624}
+{"model": "torch-mixed", "set": "retrieval", "nll": 3.8318, "tokens": 192}
+{"model": "torch-lm", "set": "lm", "nll": 3.4959, "tokens": 1624}
+{"model": "torch-lm", "set": "retrieval", "nll": 3.3243, "tokens": 192}
+{"model": "full-context base", "set": "lm", "nll": 2.9357, "tokens": 1624}
+{"model": "full-context base", "set": "retrieval", "nll": 0.0403, "tokens": 192}

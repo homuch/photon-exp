@@ -1,0 +1,8 @@
+# Tested on CPU with: torch 2.15.0, transformers 5.26.0, huggingface_hub 2.6.0, pyarrow 26.0.1,
+# numpy 2.5.5, scikit-learn 1.9.1 (Python 3.13). Install torch for your CUDA version first.
+torch>=2.4
+transformers>=4.56
+huggingface_hub
+pyarrow
+numpy
+scikit-learn
